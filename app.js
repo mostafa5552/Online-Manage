@@ -23,7 +23,7 @@ const store = {
 let token = store.get('token'), S = null, tab = 'home', skew = 0, lineupDraft = null, selected = null, view = {};
 const now = () => Date.now() + skew;
 let LOGOS = {}, logosAt = 0, marketCache = null;
-const LAG = 7;   // المباراة بتتعرض متأخرة 7 ثواني عشان نطلب من السيرفر مرات أقل
+const LAG = 9;   // المباراة بتتعرض متأخرة 9 ثواني: طلبات أقل، ووقت لتحضير الهجمة
 async function loadLogos(force) { if (!force && Date.now() - logosAt < 600000) return; LOGOS = (await api('logos')).logos; logosAt = Date.now(); }
 
 async function api(action, args = {}) {
@@ -126,13 +126,15 @@ const PAGES = {
       <div class="card">👥 اللاعبين: <b>${n}</b> — متوسط التقييم: <b>${avg}</b>${n < 17 ? `<p class="mut">محتاج ${17 - n} لاعب كمان عشان تكمل 17 (أساسي واحتياطي).</p><button class="gold" data-tab="market">روح للسوق</button>` : ''}</div></div>
       <div><h2>آخر النتائج</h2>${last.map(matchCard).join('') || '<div class="card mut">لسه مفيش نتائج</div>'}</div></div>`;
   },
+  async fillLineup() { lineupDraft.lineup = (await api('auto_xi', {formation:lineupDraft.formation})).lineup; return lineupDraft.lineup.some(Boolean) ? this.lineup() : '<p class="mut">مفيش 11 لاعب جاهزين</p>'; },
   lineup() {
     const t = S.team;
     lineupDraft ||= {formation:t.formation, tactic:t.tactic, lineup:Array.from({length:11}, (_, i) => t.lineup[i] || 0), captain:t.captain, pen:t.pen_taker, corner:t.corner_taker};
     const d = lineupDraft, P = new Map(S.squad.map(p => [p.id, p]));
+    if (!d.lineup.some(Boolean) && S.squad.length >= 11) return this.fillLineup();
     d.lineup = d.lineup.map(id => P.has(id) ? id : 0);
     const chips = SHAPES[d.formation].map(([pos, x, y], i) => { const p = P.get(d.lineup[i]);
-      return `<div class="chip ${p && (p.injured || p.suspended || p.pos !== pos) ? 'off' : ''} ${selected === 's' + i ? 'sel' : ''}" data-slot="${i}" style="left:${x * 92 + 3}%;top:${y * 86 + 6}%">
+      return `<div class="chip ${p && (p.injured || p.suspended || p.pos !== pos) ? 'off' : ''} ${selected === 's' + i ? 'sel' : ''}" data-slot="${i}" style="left:${y * 80 + 10}%;top:${(1 - x) * 90 + 3}%">
         <b>${p ? p.rating : '+'}</b><span>${p ? esc(p.name) : pos}</span><span class="mut">${pos}${p ? ` ⚡${p.energy}` : ''}</span></div>`; }).join('');
     const bench = S.squad.filter(p => !d.lineup.includes(p.id)).map(p => `<div data-pid="${p.id}" class="${selected === 'p' + p.id ? 'sel' : ''}">
       <span><span class="ovr">${p.rating}</span> ${esc(p.name)}</span><span class="mut">${p.pos} ⚡${p.energy}${p.injured ? ' 🚑' : ''}${p.suspended ? ' 🟥' : ''}</span></div>`).join('');
@@ -142,10 +144,11 @@ const PAGES = {
       <button data-act="auto">✨ أفضل تشكيلة</button><button class="gold" data-act="saveTactics">💾 حفظ</button></div>
       <div class="row">${who('captain','©️ الكابتن')}${who('pen','🎯 الجزاء')}${who('corner','🚩 الركنيات')}</div>
       <p class="mut">اسحب لاعب فوق التاني، أو دوس على الاتنين، عشان تبدلهم.</p>
-      <div class="lineup" style="height:max(300px,calc(100% - 100px))"><div class="pitch">${chips}</div><div class="bench"><h3>الاحتياطي</h3>${bench || '<p class="mut">مفيش</p>'}</div></div>`;
+      <div class="lineup"><div class="pitch">${chips}</div><div class="bench"><h3>الاحتياطي</h3>${bench || '<p class="mut">مفيش</p>'}</div></div>`;
   },
   squad() {
-    return `<h2>لاعيبتك (${S.squad.length}/25)</h2><p class="mut">التمرينة بـ 2,500$: بتزود الطاقة 25 ومعاها ميزة التدريب لمدة 15 ماتش.</p><div class="card scroll"><table>
+    const used = S.team.custom_used || 0;
+    return `<button class="gold" data-act="createPlayer" ${used >= 5 ? 'disabled' : ''}>➕ اصنع لاعب (${used}/5)</button><h2>لاعيبتك (${S.squad.length}/25)</h2><p class="mut">التمرينة بـ 2,500$: بتزود الطاقة 25 ومعاها ميزة التدريب لمدة 15 ماتش.</p><div class="card scroll"><table>
     <tr><th>اللاعب</th><th>المركز</th><th>التقييم</th><th>السن</th><th>الطاقة</th><th>أهداف/صناعة</th><th>الحالة</th><th>التدريب</th><th></th></tr>
     ${S.squad.map(p => `<tr><td>${esc(p.name)}</td><td>${POS[p.pos]}</td><td><span class="ovr ${p.rating >= 90 ? 'star' : ''}">${p.rating}</span></td><td>${p.age}</td>
       <td><span class="bar"><i style="width:${p.energy}%"></i></span> ${p.energy}</td><td>${p.goals}/${p.assists}</td>
@@ -227,6 +230,15 @@ const PAGES = {
 /* ============ الأوامر ============ */
 const reload = async msg => { if (msg) toast(msg); await refresh(); };
 const ACT = {
+  async createPlayer() {
+    const f = await ask('اصنع لاعب — كل نقطة طاقة بـ 50,000$', [{name:'name', label:'اسم اللاعب'}, {name:'nat', label:'الجنسية', value:'مصر'},
+      {name:'pos', label:'المركز', options:Object.entries(POS)}, {name:'rating', label:'الطاقة (60 لـ 90)', type:'number', value:70}], 'التالي');
+    if (!f) return;
+    const r = +f.rating;
+    if (!Number.isInteger(r) || r < 60 || r > 90) return toast('الطاقة من 60 لـ 90', true);
+    if (!await ask(`${f.name}: طاقة ${r} بسعر ${money(r * 50000)}`, [], 'ادفع واصنع')) return;
+    await api('create_player', {name:f.name, nat:f.nat, pos:f.pos, rating:r}); marketCache = null; await reload('اللاعب انضم لفريقك ⭐');
+  },
   code: enterCode, myteam: () => token ? enter() : newClub(),
   match: el => openMatch(+el.dataset.id),
   async auto() { lineupDraft.lineup = (await api('auto_xi', {formation:lineupDraft.formation})).lineup; await render(); },
@@ -252,7 +264,7 @@ const ACT = {
 };
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-tab]'), a = e.target.closest('[data-act]');
-  if (t) return run(async () => { tab = t.dataset.tab; view = {}; lineupDraft = null; selected = null; await render(); $('main').scrollTop = 0; });
+  if (t) return run(async () => { tab = t.dataset.tab; view = {}; lineupDraft = null; selected = null; if (tab === 'home' || tab === 'matches') S = await api('state'); await render(); $('main').scrollTop = 0; });
   if (a && ACT[a.dataset.act] && !a.disabled) { a.disabled = true; run(() => ACT[a.dataset.act](a)).finally(() => a.disabled = false); }
 });
 document.addEventListener('change', e => {
@@ -313,76 +325,96 @@ function say(text) {
 
 /* ============ المباراة 2D ============ */
 let M = null;
-const W = 900, H = 520;
+const W = 600, H = 900, F = {x:30, y:60, w:540, h:810};
+const MPS = 8 / 3;   // ثواني العرض لكل دقيقة لعب
+const SHOTS = ['goal','save','miss'];
+const rnd = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const other = s => s === 'h' ? 'a' : 'h';
+// u: من مرمى الفريق (0) لمرمى الخصم (1) — v: عرض الملعب
+const at = (s, u, v) => s === 'h' ? {x:F.x + v * F.w, y:F.y + (1 - u) * F.h} : {x:F.x + (1 - v) * F.w, y:F.y + u * F.h};
+const uv = (s, p) => s === 'h' ? {u:1 - (p.y - F.y) / F.h, v:(p.x - F.x) / F.w} : {u:(p.y - F.y) / F.h, v:1 - (p.x - F.x) / F.w};
+
 async function openMatch(id) {
   closeMatch();
-  M = {id, data:null, replay:null, shown:0, dots:{}, ball:{x:W/2, y:H/2}, holder:null, nextPass:0, shot:null, rec:null, last:performance.now()};
-  const el = $('#match'); el.hidden = false;
-  el.innerHTML = `<div class="top"><button data-m="close">✕ خروج</button><b id="mTitle"></b><div class="row">
-    <button class="sm" data-m="replay" id="bReplay" hidden>⏮️ إعادة الماتش</button><button class="sm" data-m="speed" id="bSpeed" hidden>x1</button><button class="sm" data-m="rec">⏺️ تسجيل</button></div></div>
+  M = {id, data:null, T:0, shown:0, watched:false, ended:false, P:new Map(), ball:{x:W / 2, y:H / 2, z:0}, owner:null, flight:null,
+       poss:'h', hold:0, pause:0, script:{}, fx:[], last:performance.now(), rec:null};
+  const el = $('#match'); el.hidden = false; el.classList.remove('ended');
+  el.innerHTML = `<div class="top"><button data-m="close">✕ خروج</button><b id="mTitle"></b><button class="sm" data-m="rec" id="bRec">⏺️ تسجيل</button></div>
     <div class="stage"><canvas width="${W}" height="${H}"></canvas><div class="over" id="mOver" hidden></div></div><div class="side card" id="mSide"></div><div class="feed" id="mFeed"></div>`;
   el.onclick = e => { const b = e.target.closest('[data-m]'); if (b) run(() => matchAct(b)); };
-  startCrowd();
   await poll(true);
-  if (M) { M.timer = setInterval(() => { if (!document.hidden) run(() => poll()); }, 6000); M.raf = requestAnimationFrame(frame); }
+  if (!M) return;
+  if (!M.ended) startCrowd();
+  M.timer = setInterval(() => { if (!document.hidden) run(() => poll()); }, 6000);
+  M.raf = requestAnimationFrame(frame);
 }
 function closeMatch() {
   if (M) { clearInterval(M.timer); cancelAnimationFrame(M.raf); if (M.rec?.state === 'recording') M.rec.stop(); M = null; }
   audio?.close(); audio = null; window.speechSynthesis?.cancel();
   $('#match').hidden = true;
 }
+// توقيت عرض كل حدث (مرتب ومتباعد عشان الحركة تلحق)
+function timeline(events) {
+  let prev = -1;
+  for (const e of events) {
+    const gap = e.t === 'pen' ? 2.8 : SHOTS.includes(e.t) ? 1.8 : e.t === 'corner' ? 1.4 : .5;
+    e.te = prev = Math.max(e.m * MPS, prev + gap);
+  }
+}
+const elapsed = d => (now() - Date.parse(d.started_at)) / 1000 - LAG;
+const endTime = d => (d.events.at(-1)?.te || 0) + 3;
 async function poll(first) {
   if (!M) return;
   const cur = M;
   if (!first && cur.data?.status === 'done') return;
-  if (cur.data?.status === 'scheduled' && !first && Date.parse(cur.data.kickoff) - now() > 10000) return;   // لسه بدري، مفيش داعي نسأل
+  if (!first && cur.data?.status === 'scheduled' && Date.parse(cur.data.kickoff) - now() > 10000) return;
   const have = cur.data?.events || [];
   const d = await api('match', {id:cur.id, from:have.length});
   if (M !== cur || (cur.data?.events.length || 0) !== have.length) return;
-  d.events = have.concat(d.events);
+  d.events = have.concat(d.events); timeline(d.events);
   const was = cur.data?.status; cur.data = d;
-  $('#mTitle').textContent = `${d.hn} × ${d.an} — ${d.comp}`;
-  $('#bReplay').hidden = d.status !== 'done' || !d.sides;
-  if (first) cur.shown = d.events.filter(e => e.m <= minute()).length;   // متنطقش القديم
   if (d.status === 'live') cur.watched = true;
-  if (was === 'live' && d.status === 'done') { run(refresh); }
+  $('#mTitle').textContent = `${d.hn} × ${d.an}`;
+  if (first) {
+    cur.T = d.status === 'live' ? Math.max(0, elapsed(d)) : 0;
+    cur.shown = d.events.filter(e => e.te <= cur.T).length;
+    if (d.status === 'done') { showEnd(); return; }   // الماتش الخلصان مبيتعادش
+  }
+  if (was === 'live' && d.status === 'done') run(refresh);
+  if (!cur.ended) { panel(); feed(); }
+}
+function showEnd() {
+  M.ended = true; M.shown = M.data.events.length;
+  if (M.rec?.state === 'recording') M.rec.stop();
+  $('#match').classList.add('ended'); $('#bRec').hidden = true; $('#mOver').hidden = true;
   panel(); feed();
 }
-function minute() {
-  const d = M.data;
-  if (M.replay) return M.replay.min;
-  if (d.status === 'scheduled') return 0;
-  const t = Math.max(0, ((now() - Date.parse(d.started_at)) / 1000 - LAG) * 90 / 240);
-  if (d.status === 'done') return M.watched && t < d.sim_min ? t : 999;   // كمل عرض آخر دقايق
-  return Math.min(d.sim_min, t);
-}
+const visible = () => M.data.events.slice(0, M.shown);
 function score() {
-  const d = M.data, min = minute(), seen = d.events.filter(e => e.m <= min);
-  if (d.status === 'done' && !M.replay && min === 999) return [d.hs, d.as];
-  return ['h','a'].map(s => seen.filter(e => e.t === 'goal' && e.s === s).length);
+  if (M.ended) return [M.data.hs, M.data.as];
+  return ['h','a'].map(s => visible().filter(e => e.t === 'goal' && e.s === s).length);
 }
 function feed() {
-  const min = minute(), list = M.data.events.filter(e => e.m <= min);
-  $('#mFeed').innerHTML = list.slice().reverse().map(e => `<div class="${e.t === 'goal' ? 'goal' : ''}">${e.m}' ${e.s ? (e.s === 'h' ? esc(M.data.hn) : esc(M.data.an)) + ': ' : ''}${esc(e.txt)}
-    ${e.t === 'goal' && M.data.status === 'done' ? `<button class="sm" data-m="goal" data-v="${e.m}">🎬 إعادة</button>` : ''}</div>`).join('');
+  $('#mFeed').innerHTML = visible().reverse().map(e => `<div class="${e.t === 'goal' ? 'goal' : ''}">${e.m}' ${e.s ? esc(e.s === 'h' ? M.data.hn : M.data.an) + ': ' : ''}${esc(e.txt)}</div>`).join('');
 }
 function panel() {
   const d = M.data, side = $('#mSide');
   if (side.contains(document.activeElement)) return;
-  if (d.status === 'live' && d.my) {
+  if (M.ended) {
+    const s = d.stats, row = (l, a, b) => `<tr><td>${a}</td><th>${l}</th><td>${b}</td></tr>`;
+    side.innerHTML = `<div class="final">${esc(d.hn)} <span dir="rtl">${d.hs} - ${d.as}</span> ${esc(d.an)}</div>${d.pen_h != null ? `<p class="mut" style="text-align:center">ترجيح ${d.pen_h}-${d.pen_a}</p>` : ''}` +
+      (s ? `<h3>📊 الإحصائيات</h3><table>${row('الاستحواذ', s.poss + '%', 100 - s.poss + '%')}${row('تسديدات', s.h.shots, s.a.shots)}${row('على المرمى', s.h.on_t, s.a.on_t)}${row('ركنيات', s.h.corners, s.a.corners)}${row('أخطاء', s.h.fouls, s.a.fouls)}</table>
+      <h3>⭐ رجل المباراة: ${esc(s.motm)}</h3><table>${Object.values(s.ratings).sort((a, b) => b.r - a.r).map(p => `<tr><td>${esc(p.n)}</td><td class="mut">${esc(p.s === 'h' ? d.hn : d.an)}</td><td><b>${p.r}</b></td></tr>`).join('')}</table>` : '');
+  } else if (d.status === 'live' && d.my) {
     const opts = l => l.map(p => `<option value="${p.id}">${esc(p.name)} (${p.pos})</option>`).join('');
     const keep = [...side.querySelectorAll('select')].map(s => s.value);
-    side.innerHTML = `<h3>🔁 التبديلات (${d.my.subs}/5)</h3><label class="mut">خارج</label><select id="sOut">${opts(d.my.on)}</select><label class="mut">داخل</label><select id="sIn">${opts(d.my.bench)}</select>
-      <button class="neon" data-m="sub" ${d.my.subs >= 5 || !d.my.bench.length ? 'disabled' : ''}>تبديل</button><h3>📋 التكتيك</h3>
-      <select id="mForm">${Object.keys(SHAPES).map(f => `<option ${f === d.my.formation ? 'selected' : ''}>${f}</option>`).join('')}</select>
-      <select id="mTac">${Object.entries(TACTICS).map(([k, v]) => `<option value="${k}" ${k === d.my.tactic ? 'selected' : ''}>${v}</option>`).join('')}</select>
-      <button data-m="tactic">تطبيق</button>`;
+    side.innerHTML = `<div class="row"><select id="sOut">${opts(d.my.on)}</select>⬅️<select id="sIn">${opts(d.my.bench)}</select><button class="neon sm" data-m="sub" ${d.my.subs >= 5 || !d.my.bench.length ? 'disabled' : ''}>🔁 تبديل (${d.my.subs}/5)</button></div>
+      <div class="row" style="margin-top:6px"><select id="mForm">${Object.keys(SHAPES).map(f => `<option ${f === d.my.formation ? 'selected' : ''}>${f}</option>`).join('')}</select>
+      <select id="mTac">${Object.entries(TACTICS).map(([k, v]) => `<option value="${k}" ${k === d.my.tactic ? 'selected' : ''}>${v}</option>`).join('')}</select><button class="sm" data-m="tactic">📋 تطبيق</button></div>`;
     side.querySelectorAll('select').forEach((s, i) => { if (keep[i] && [...s.options].some(o => o.value === keep[i])) s.value = keep[i]; });
-  } else if (d.status === 'done' && d.stats && !M.replay && minute() === 999) {
-    const s = d.stats, row = (l, a, b) => `<tr><td>${a}</td><th>${l}</th><td>${b}</td></tr>`;
-    side.innerHTML = `<h3>📊 الإحصائيات</h3><table>${row('الاستحواذ', s.poss + '%', 100 - s.poss + '%')}${row('تسديدات', s.h.shots, s.a.shots)}${row('على المرمى', s.h.on_t, s.a.on_t)}${row('ركنيات', s.h.corners, s.a.corners)}${row('أخطاء', s.h.fouls, s.a.fouls)}</table>
-      <h3>⭐ رجل المباراة</h3><b>${esc(s.motm)}</b><h3>تقييم اللاعيبة</h3><table>${Object.values(s.ratings).sort((a, b) => b.r - a.r).map(p => `<tr><td>${esc(p.n)}</td><td class="mut">${esc(p.s === 'h' ? d.hn : d.an)}</td><td><b>${p.r}</b></td></tr>`).join('')}</table>`;
-  } else side.innerHTML = `<p class="mut">${fmtTime(d.kickoff)}</p>`;
+  } else side.innerHTML = d.status === 'scheduled' ? `<p class="mut">${fmtTime(d.kickoff)}</p>` : '';
 }
 async function matchAct(b) {
   const a = b.dataset.m;
@@ -390,9 +422,6 @@ async function matchAct(b) {
   if (a === 'ready') { await api('ready', {id:M.id}); return poll(true); }
   if (a === 'sub') { await api('sub', {id:M.id, out:+$('#sOut').value, in:+$('#sIn').value}); document.activeElement.blur(); toast('تم التبديل'); return poll(); }
   if (a === 'tactic') { await api('match_tactic', {id:M.id, formation:$('#mForm').value, tactic:$('#mTac').value}); document.activeElement.blur(); toast('الخطة اتغيرت'); return poll(); }
-  if (a === 'replay') { M.replay = {min:0, end:999, speed:1}; M.shown = 0; $('#bSpeed').hidden = false; $('#bSpeed').textContent = 'x1'; panel(); return; }
-  if (a === 'speed' && M.replay) { M.replay.speed = M.replay.speed >= 4 ? 1 : M.replay.speed * 2; b.textContent = 'x' + M.replay.speed; }
-  if (a === 'goal') { const g = +b.dataset.v; M.replay = {min:Math.max(0, g - 3), end:g + 2, speed:.6}; M.shown = M.data.events.filter(e => e.m <= M.replay.min).length; }
   if (a === 'rec') record(b);
 }
 function record(btn) {
@@ -402,7 +431,7 @@ function record(btn) {
   const chunks = [], rec = new MediaRecorder(canvas.captureStream(30)), name = `match-${M.id}`;
   rec.ondataavailable = e => chunks.push(e.data);
   rec.onstop = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(chunks, {type:rec.mimeType})); a.download = name + (rec.mimeType.includes('mp4') ? '.mp4' : '.webm'); a.click(); };
-  rec.start(); M.rec = rec; btn.textContent = '⏹️ إيقاف وحفظ'; toast('بدأ التسجيل');
+  rec.start(); M.rec = rec; btn.textContent = '⏹️ حفظ'; toast('بدأ التسجيل');
 }
 function overlay() {
   const d = M.data, el = $('#mOver');
@@ -420,86 +449,299 @@ function overlay() {
 function frame(ts) {
   if (!M) return;
   M.raf = requestAnimationFrame(frame);
-  if (!M.data) return;
-  const dt = Math.min(.1, (ts - M.last) / 1000); M.last = ts;
-  if (M.replay) {
-    M.replay.min += dt * 90 / 240 * M.replay.speed;
-    const last = Math.max(...M.data.events.map(e => e.m)) + 2;
-    if (M.replay.min >= Math.min(M.replay.end, last)) { M.replay = null; M.shown = M.data.events.length; $('#bSpeed').hidden = true; panel(); feed(); }
-  }
+  if (!M.data || M.ended) return;
+  const dt = Math.min(.05, (ts - M.last) / 1000); M.last = ts;
+  const d = M.data;
   overlay();
-  if (M.watched && M.data.status === 'done' && !M.replay && minute() === 999) { M.watched = false; panel(); feed(); }
-  const d = M.data, min = minute(), visible = d.events.filter(e => e.m <= min);
-  if (visible.length !== M.shown) {
-    const fresh = visible.slice(M.shown); M.shown = visible.length; feed();
-    if (fresh.length && fresh.length < 6) {
-      const e = fresh.find(x => x.t === 'goal') || fresh[fresh.length - 1];
-      if (['goal','save','miss','pen'].includes(e.t)) M.shot = {e, t:0};
-      if (e.t === 'goal') cheer();
-      if (['goal','red','info','injury','save'].includes(e.t)) say(e.txt);
-    }
+  if (d.status !== 'scheduled' && d.started_at) {
+    const cap = d.status === 'done' ? endTime(d) : d.sim_min * MPS + 4;
+    const target = Math.min(elapsed(d), cap);
+    M.T = target - M.T > 4 ? target : Math.max(M.T, Math.min(target, M.T + dt * 1.15));
+    while (M.shown < d.events.length && d.events[M.shown].te <= M.T) resolve(d.events[M.shown++]);
+    if (d.status === 'done' && M.watched && M.T >= endTime(d) - .05) return showEnd();
   }
-  draw(dt, ts, min);
+  syncPlayers();
+  const playing = d.status !== 'scheduled' && M.T > 0;
+  if (playing) direct(dt);
+  movePlayers(dt, playing);
+  moveBall(dt);
+  draw(ts);
 }
-function draw(dt, ts, min) {
-  const c = $('#match canvas').getContext('2d'), d = M.data, playing = d.status === 'live' || !!M.replay;
-  for (let i = 0; i < 10; i++) { c.fillStyle = i % 2 ? '#0b5f35' : '#0d6b3c'; c.fillRect(i * W / 10, 0, W / 10, H); }
-  c.strokeStyle = '#ffffffaa'; c.lineWidth = 2;
-  c.strokeRect(20, 20, W - 40, H - 40); c.beginPath(); c.moveTo(W / 2, 20); c.lineTo(W / 2, H - 20); c.stroke();
-  c.beginPath(); c.arc(W / 2, H / 2, 60, 0, 7); c.stroke();
-  for (const x of [20, W - 130]) { c.strokeRect(x, H / 2 - 110, 110, 220); }
-  c.fillStyle = '#fff5'; c.fillRect(6, H / 2 - 40, 14, 80); c.fillRect(W - 20, H / 2 - 40, 14, 80);
 
-  const players = [];
-  if (d.sides) for (const s of ['h','a']) {
+/* ---------- اللاعيبة ---------- */
+function syncPlayers() {
+  const d = M.data; if (!d.sides) return;
+  const alive = new Set();
+  for (const s of ['h','a']) {
     const side = d.sides[s], shape = SHAPES[side.formation] || SHAPES['4-3-3'];
     side.on.forEach((pid, i) => {
       if (!pid) return;
       const num = side.nums[pid], key = s + num;
-      let [, x, y] = shape[i];
-      let px = 20 + x * (W - 40), py = 20 + y * (H - 40);
-      if (s === 'a') { px = W - px; py = H - py; }
-      if (playing && i > 0) {
-        px += (M.ball.x - W / 2) * .38 + Math.sin(ts / 900 + num * 1.7 + (s === 'a')) * 22;
-        py += (M.ball.y - H / 2) * .22 + Math.cos(ts / 1100 + num * 2.3) * 18;
-      }
-      const dot = M.dots[key] ||= {x:px, y:py}, k = Math.min(1, dt * 2.5);
-      dot.x += (Math.max(30, Math.min(W - 30, px)) - dot.x) * k; dot.y += (Math.max(30, Math.min(H - 30, py)) - dot.y) * k;
-      players.push({s, num, key, ...dot});
+      alive.add(key);
+      let p = M.P.get(key);
+      if (!p) { const start = M.P.size >= 20 ? {x:F.x - 10, y:H / 2} : at(s, shape[i][1] * .5, shape[i][2]); p = {key, s, num, ...start, vx:0, vy:0, dive:0, seed:Math.random() * 9}; M.P.set(key, p); }
+      Object.assign(p, {role:shape[i][0], bu:shape[i][1], bv:shape[i][2], gk:i === 0});
     });
   }
-  // حركة الكورة
-  if (M.shot) {
-    const {e} = M.shot; M.shot.t += dt;
-    const from = players.find(p => p.s === e.s && p.num === e.num) || {x:W / 2, y:H / 2};
-    const goal = {x:e.s === 'h' ? W - 14 : 14, y:H / 2 + (e.t === 'miss' ? 90 : e.t === 'save' ? 28 : -14)};
-    const k = Math.max(0, Math.min(1, (M.shot.t - .5) / .6));
-    const tx = from.x + (goal.x - from.x) * k, ty = from.y + (goal.y - from.y) * k;
-    M.ball.x += (tx - M.ball.x) * Math.min(1, dt * 14); M.ball.y += (ty - M.ball.y) * Math.min(1, dt * 14);
-    if (M.shot.t > 2.4) { M.shot = null; M.nextPass = 0; }
-  } else if (playing && players.length) {
-    if (ts > M.nextPass) {
-      const next = d.events.find(e => e.s && e.m > min - 1);
-      const side = Math.random() < .65 && next ? next.s : Math.random() < .5 ? 'h' : 'a';
-      const mates = players.filter(p => p.s === side);
-      M.holder = mates[Math.floor(Math.random() * mates.length)]?.key; M.nextPass = ts + 500 + Math.random() * 700;
+  for (const k of [...M.P.keys()]) if (!alive.has(k)) { M.P.delete(k); if (M.owner?.key === k) M.owner = null; }
+}
+const team = s => [...M.P.values()].filter(p => p.s === s);
+const find = (s, num) => M.P.get(s + num);
+const keeper = s => team(s).find(p => p.gk);
+const nearest = (list, pt) => list.reduce((b, p) => !b || dist(p, pt) < dist(b, pt) ? p : b, null);
+
+function movePlayers(dt, playing) {
+  const sc = M.script, ball = M.ball;
+  const pressers = playing ? team(other(M.poss)).filter(p => !p.gk).sort((a, b) => dist(a, ball) - dist(b, ball)).slice(0, 2) : [];
+  for (const p of M.P.values()) {
+    const has = p.s === M.poss, b = uv(p.s, ball);
+    let t, speed = 85;
+    if (!playing || M.pause > 0 && sc.restart) t = at(p.s, p.gk ? .04 : p.bu * .58, p.bv);        // وقفة ضربة البداية
+    else if (p.gk) {
+      t = at(p.s, clamp(.035 + b.u * .07, .035, .1), clamp(.5 + (b.v - .5) * .35, .38, .62)); speed = 120;
+    } else {
+      let u = p.bu + (b.u - .45) * .62 + (has ? .09 : -.07);
+      let v = p.bv + (b.v - .5) * (has ? .18 : .4);
+      if (has) v += (p.bv - .5) * .18;                      // فتح الملعب في الهجوم
+      u = clamp(u + Math.sin(M.T * .9 + p.seed) * .025, .08, has ? .91 : .8);
+      v = clamp(v + Math.cos(M.T * .7 + p.seed * 2) * .025, .04, .96);
+      t = at(p.s, u, v);
     }
-    const h = players.find(p => p.key === M.holder);
-    if (h) { M.ball.x += (h.x + 10 - M.ball.x) * Math.min(1, dt * 6); M.ball.y += (h.y + 8 - M.ball.y) * Math.min(1, dt * 6); }
+    if (pressers.includes(p) && M.owner) { t = {x:M.owner.x + (p === pressers[0] ? 9 : -26), y:M.owner.y + (p.s === 'h' ? 14 : -14)}; speed = 100; }
+    if (p === M.owner && !p.gk) {                           // المراوغة والتقدم بالكورة
+      const me = uv(p.s, p); t = at(p.s, clamp(me.u + .09, .05, .88), clamp(me.v + Math.sin(M.T * 2 + p.seed) * .05, .06, .94)); speed = 62;
+    }
+    if (M.flight?.to === p) { t = M.flight.end; speed = 150; }
+    if (sc.runner === p) { t = sc.spot; speed = 165; }
+    if (sc.tackler === p) { t = {x:ball.x, y:ball.y}; speed = 170; }
+    if (sc.cheer && p.s === sc.cheer.s && !p.gk) { t = {x:sc.cheer.x + Math.cos(p.seed) * 40, y:sc.cheer.y + Math.sin(p.seed) * 40}; speed = 130; }
+    if (p.dive > 0) { t = p.diveTo; speed = 260; p.dive -= dt; }
+
+    const dx = t.x - p.x, dy = t.y - p.y, len = Math.hypot(dx, dy) || 1, want = Math.min(speed, len * 3);
+    const k = Math.min(1, dt * (p.dive > 0 ? 14 : 5));     // تسارع تدريجي
+    p.vx += (dx / len * want - p.vx) * k; p.vy += (dy / len * want - p.vy) * k;
+    p.x = clamp(p.x + p.vx * dt, 14, W - 14); p.y = clamp(p.y + p.vy * dt, 40, H - 14);
   }
-  c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = 'bold 15px Cairo, sans-serif';
-  for (const p of players) {
-    c.beginPath(); c.arc(p.x, p.y, 15, 0, 7); c.fillStyle = p.s === 'h' ? '#1450d8' : '#f5c542'; c.fill(); c.stroke();
-    c.fillStyle = p.s === 'h' ? '#fff' : '#111'; c.fillText(p.num, p.x, p.y + 1);
+  // اللاعيبة متركبش فوق بعض
+  const all = [...M.P.values()];
+  for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
+    const a = all[i], b = all[j], dx = b.x - a.x, dy = b.y - a.y, l = Math.hypot(dx, dy);
+    if (l > 0 && l < 24) { const push = (24 - l) / 2 * Math.min(1, dt * 8); a.x -= dx / l * push; a.y -= dy / l * push; b.x += dx / l * push; b.y += dy / l * push; }
   }
-  c.beginPath(); c.arc(M.ball.x, M.ball.y, 7, 0, 7); c.fillStyle = '#fff'; c.fill(); c.strokeStyle = '#000'; c.stroke();
-  // لوحة النتيجة (جوه الفيديو المسجل)
-  const [hs, as] = score(), clock = min === 999 ? 'انتهت' : Math.floor(min) + "'";
-  c.fillStyle = '#030716dd'; c.fillRect(W / 2 - 230, 4, 460, 40);
-  c.fillStyle = '#fff'; c.fillText(d.hn, W / 2 - 150, 24, 150); c.fillText(d.an, W / 2 + 150, 24, 150);
-  c.fillStyle = '#f5c542'; c.font = 'bold 22px Cairo, sans-serif'; c.direction = 'ltr'; c.fillText(`${hs} - ${as}`, W / 2, 24);
-  c.font = 'bold 13px Cairo, sans-serif'; c.fillStyle = '#22f5d4'; c.fillText(M.replay ? '🎬 إعادة ' + clock : clock, W / 2 + 58, 24);
-  if (M.shot?.e.t === 'goal' && M.shot.t > 1) { c.font = '900 70px Cairo, sans-serif'; c.fillStyle = '#f5c542'; c.fillText('جووووول!', W / 2, H / 2); }
+}
+
+/* ---------- الكورة ---------- */
+function kick(end, opt = {}) {
+  const from = {x:M.ball.x, y:M.ball.y}, len = dist(from, end);
+  M.flight = {from, end, t:0, dur:opt.dur || clamp(len / (opt.speed || 330), .18, 1.3), to:opt.to || null, arc:opt.arc ?? (len > 230 ? 34 : 0), shot:!!opt.shot, after:opt.after};
+  M.owner = null;
+}
+function pass(to, opt = {}) {
+  const lead = {x:clamp(to.x + to.vx * .35, F.x + 8, F.x + F.w - 8), y:clamp(to.y + to.vy * .35, F.y + 8, F.y + F.h - 8)};
+  kick(lead, {...opt, to});
+}
+function give(p) { M.owner = p; M.poss = p.s; M.flight = null; M.hold = rnd(.35, 1.1); }
+function moveBall(dt) {
+  const f = M.flight, b = M.ball;
+  if (f) {
+    f.t += dt;
+    const k = Math.min(1, f.t / f.dur), e = f.shot ? k : 1 - (1 - k) * (1 - k * .6);
+    b.x = f.from.x + (f.end.x - f.from.x) * e; b.y = f.from.y + (f.end.y - f.from.y) * e; b.z = Math.sin(Math.PI * k) * f.arc;
+    if (k >= 1) { M.flight = null; b.z = 0; if (f.to && M.P.has(f.to.key)) give(f.to); f.after?.(); }
+  } else if (M.owner) {
+    const o = M.owner, sp = Math.hypot(o.vx, o.vy), dir = sp > 5 ? {x:o.vx / sp, y:o.vy / sp} : {x:0, y:o.s === 'h' ? -1 : 1};
+    b.x += (o.x + dir.x * 12 - b.x) * Math.min(1, dt * 14); b.y += (o.y + dir.y * 12 - b.y) * Math.min(1, dt * 14); b.z = 0;
+  }
+}
+// اختيار التمريرة: للأمام، مسافة مناسبة، وزميل مش مراقب
+function choosePass(from, towardU) {
+  const foes = team(other(from.s)), me = uv(from.s, from);
+  let best = null, top = -1e9;
+  for (const m of team(from.s)) {
+    if (m === from || m.gk && me.u > .3) continue;
+    const q = uv(from.s, m), len = dist(from, m), open = Math.min(...foes.map(f => dist(f, m)), 120);
+    const s = (q.u - me.u) * 150 + open * .9 - Math.abs(len - 160) * .35 + (towardU ? -Math.abs(q.u - towardU) * 90 : 0) + rnd(0, 75);
+    if (s > top) { top = s; best = m; }
+  }
+  return best;
+}
+
+/* ---------- مخرج المباراة: بيبني الهجمة لحد الحدث الجاي ---------- */
+function direct(dt) {
+  const ev = M.data.events, i = M.shown;
+  if (M.pause > 0) {
+    // لو فيه تسديدة قربت، مفيش وقت للوقفة
+    if (ev.slice(i, i + 3).some(e => SHOTS.includes(e.t) && e.te - M.T < 1.5)) { M.pause = 0; M.script = M.script.pen ? {pen:true} : {}; }
+    else { M.pause -= dt; if (M.pause <= 0) { const r = M.script.restart; M.script = {}; r?.(); } return; }
+  }
+  let next = null;
+  for (let k = i; k < ev.length && ev[k].te - M.T < 6; k++) if ([...SHOTS, 'corner', 'foul', 'pen'].includes(ev[k].t)) { next = ev[k]; break; }
+  const left = next ? next.te - M.T : 99, sc = M.script;
+  if (next?.t === 'pen') return penalty(next, left);
+  if (next && sc.pen && SHOTS.includes(next.t)) return penalty(next, left);
+
+  if (next?.t === 'corner' && left < 2.2) {
+    const taker = find(next.s, next.num) || nearest(team(next.s), M.ball);
+    if (taker && sc.ev !== next) {
+      const right = taker.x > W / 2, spot = {x:right ? F.x + F.w - 6 : F.x + 6, y:next.s === 'h' ? F.y + 6 : F.y + F.h - 6};
+      M.script = {ev:next, runner:taker, spot, corner:true}; M.poss = next.s;
+      if (!M.flight) kick(spot, {speed:420, arc:12});
+    }
+    return;
+  }
+  if (next?.t === 'foul' && left < 1.3) {
+    const tackler = find(next.s, next.num);
+    if (tackler) {
+      if (M.poss === next.s || !M.owner && !M.flight) { const v = nearest(team(other(next.s)).filter(p => !p.gk), tackler); if (v) give(v); }
+      M.script = {ev:next, tackler};
+      return;
+    }
+  }
+  const soon = ev.slice(i, i + 3).find(e => SHOTS.includes(e.t) && e.te - M.T < .9);
+  if (soon && !sc.pen) return attack(soon, soon.te - M.T, dt);
+  if (next && SHOTS.includes(next.t) && left < 3.6) return attack(next, left, dt);
+
+  // لعب عادي
+  if (M.flight) return;
+  if (!M.owner) { const p = nearest([...M.P.values()], M.ball); if (p) { if (dist(p, M.ball) < 18) give(p); else M.script = {runner:p, spot:{...M.ball}}; } return; }
+  if (sc.runner) M.script = {};
+  M.hold -= dt;
+  const foe = nearest(team(other(M.owner.s)), M.owner);
+  if (foe && dist(foe, M.owner) < 15 && Math.random() < dt * 1.2) return give(foe);     // قطع الكورة
+  if (M.hold > 0) return;
+  const to = choosePass(M.owner);
+  if (!to) return;
+  const mid = {x:(M.owner.x + to.x) / 2, y:(M.owner.y + to.y) / 2}, cut = nearest(team(other(M.owner.s)).filter(p => !p.gk), mid);
+  if (cut && dist(cut, mid) < 26 && Math.random() < .45) pass(cut, {speed:300});          // تمريرة مقطوعة
+  else pass(to, {speed:dist(M.owner, to) > 230 ? 380 : 300});
+}
+function attack(e, left, dt) {
+  const s = e.s, shooter = find(s, e.num);
+  if (!shooter) return;
+  const helper = e.anum != null && find(s, e.anum);
+  if (M.script.ev !== e) {
+    const side = shooter.bv < .4 ? .34 : shooter.bv > .6 ? .66 : rnd(.38, .62);
+    M.script = {ev:e, runner:shooter, spot:at(s, rnd(.8, .88), side)};
+  }
+  if (M.script.shot) return;
+  M.poss = s;
+  if (left <= .65) {                                                            // التسديدة
+    if (dist(M.ball, shooter) > 40) { M.ball.x = shooter.x; M.ball.y = shooter.y + (s === 'h' ? -10 : 10); }
+    const gk = keeper(other(s)), goalY = s === 'h' ? F.y : F.y + F.h, dir = s === 'h' ? -1 : 1, sideX = Math.random() < .5 ? -1 : 1;
+    let end = {x:W / 2 + sideX * rnd(20, 46), y:goalY + dir * 20}, arc = rnd(0, 14);
+    if (e.t === 'save') end = {x:W / 2 + sideX * rnd(12, 48), y:goalY - dir * rnd(14, 24)};
+    if (e.t === 'miss') { const bar = e.txt.includes('العارضة'); end = bar ? {x:W / 2 + rnd(-30, 30), y:goalY} : {x:W / 2 + sideX * rnd(75, 150), y:goalY + dir * 28}; arc = bar ? 30 : rnd(8, 30); }
+    if (gk) { gk.dive = Math.max(.2, left) + .25; gk.diveTo = e.t === 'save' ? end : {x:W / 2 + (e.t === 'goal' ? -sideX : sideX) * 36, y:goalY - dir * 16}; }
+    M.script.shot = true; kick(end, {dur:Math.max(.22, left), arc, shot:true});
+    return;
+  }
+  if (M.flight) return;
+  if (!M.owner || M.owner.s !== s) {                                            // الفريق المهاجم يستخلص
+    const p = nearest(team(s).filter(x => !x.gk && x !== shooter), M.ball) || shooter;
+    if (M.script.corner) M.script.corner = false;
+    return pass(p, {speed:520});
+  }
+  M.hold -= dt;
+  if (M.owner === shooter) return;
+  if (helper && M.owner !== helper && left > 1.7) { if (M.hold <= 0) pass(helper, {speed:420}); return; }
+  if (left < 1.6) return pass(shooter, {dur:clamp(left - .75, .25, .8), arc:dist(M.owner, shooter) > 200 ? 30 : 0});
+  if (M.hold <= 0) { const to = choosePass(M.owner, .65); if (to && to !== shooter) pass(to, {speed:380}); }
+}
+function penalty(e, left) {
+  const s = e.s, shooter = find(s, e.num); if (!shooter) return;
+  const spot = at(s, .89, .5);
+  if (M.script.ev !== e) { M.script = {ev:e, pen:true, runner:shooter, spot:{x:spot.x, y:spot.y + (s === 'h' ? 22 : -22)}}; M.owner = null; M.flight = null; M.poss = s; }
+  if (!M.script.shot) { M.ball.x = spot.x; M.ball.y = spot.y; M.ball.z = 0; }
+  const gk = keeper(other(s)), goalY = s === 'h' ? F.y : F.y + F.h, dir = s === 'h' ? -1 : 1;
+  if (left < .45 && !M.script.shot) {
+    const scored = e.t === 'goal' || e.txt.startsWith('✅'), side = Math.random() < .5 ? -1 : 1;
+    const end = {x:W / 2 + side * 40, y:goalY + dir * (scored ? 18 : -18)};
+    if (gk) { gk.dive = .7; gk.diveTo = {x:W / 2 + (scored ? -side : side) * 40, y:goalY - dir * 14}; }
+    M.script.shot = true; kick(end, {dur:Math.max(.2, left), arc:8, shot:true});
+  }
+}
+function banner(text, color = '#fff') { M.fx.push({text, color, t:1.8, start:performance.now()}); }
+function kickoff(s) {
+  M.owner = null; M.flight = null; M.ball = {x:W / 2, y:H / 2, z:0}; M.poss = s; M.pause = 1.2;
+  M.script = {restart:() => { const list = team(s).filter(p => !p.gk).sort((a, b) => dist(a, M.ball) - dist(b, M.ball)); if (list[0]) give(list[0]); }};
+}
+// لما الحدث يحصل فعلا
+function resolve(e) {
+  feed();
+  if (['goal','red','info','injury','save'].includes(e.t)) say(e.txt);
+  if (e.t === 'info') { if (e.m === 0 || e.m === 45) kickoff(e.m === 45 ? 'a' : 'h'); return; }
+  syncPlayers();
+  const s = e.s, p = find(s, e.num), goalEnd = s === 'h' ? F.y : F.y + F.h;
+  const wasPen = M.script.pen;
+  if (e.t === 'goal') {
+    cheer(); banner('⚽ جووووول!', '#f5c542');
+    M.flight = null; M.owner = null; M.ball = {x:clamp(M.ball.x, W / 2 - 46, W / 2 + 46), y:goalEnd + (s === 'h' ? -18 : 18), z:0};
+    M.pause = 1.9; M.script = {cheer:{s, x:p ? p.x : W / 2, y:goalEnd + (s === 'h' ? 90 : -90)}, restart:() => kickoff(other(s))};
+  } else if (e.t === 'save') {
+    const gk = keeper(other(s)); banner('🧤 تصدي!');
+    if (gk) { M.flight = null; M.ball.x = gk.x; M.ball.y = gk.y; give(gk); M.hold = 1.1; }
+    M.script = {};
+  } else if (e.t === 'miss') {
+    banner(e.txt.includes('العارضة') ? 'العارضة!' : 'خارج المرمى');
+    const gk = keeper(other(s)); M.pause = .9; M.owner = null; M.flight = null;
+    M.script = {restart:() => { if (gk && M.P.has(gk.key)) { M.ball = {x:W / 2, y:s === 'h' ? F.y + 40 : F.y + F.h - 40, z:0}; give(gk); M.hold = .9; } }};
+  } else if (e.t === 'corner') {
+    const target = team(e.s).filter(x => !x.gk && x.num !== e.num);
+    const nx = M.data.events[M.shown], to = nx && SHOTS.includes(nx.t) && find(nx.s, nx.num) || target[Math.floor(Math.random() * target.length)];
+    if (to) { const spot = at(s, .9, rnd(.4, .6)); kick(spot, {dur:.7, arc:55, to}); }
+    M.script = nx && to && find(nx.s, nx.num) === to ? {ev:nx, runner:to, spot:at(s, .9, .5)} : {};
+  } else if (e.t === 'foul') {
+    banner(e.txt.includes('جزاء') ? '🚨 ضربة جزاء!' : 'صافرة: خطأ');
+    const victim = M.owner; M.pause = .9; M.flight = null;
+    const pen = e.txt.includes('جزاء');
+    M.script = pen ? {pen:true, restart:() => { M.script = {pen:true}; M.pause = 0; }} : {restart:() => { if (victim && M.P.has(victim.key)) { give(victim); M.hold = .5; } }};
+    if (pen) M.pause = .3;
+  } else if (e.t === 'yellow' || e.t === 'red') banner((e.t === 'red' ? '🟥 ' : '🟨 ') + (e.name || ''));
+  else if (e.t === 'pen') { const scored = e.txt.startsWith('✅'); if (scored) cheer(); banner(scored ? '✅ هدف' : '❌ ضاعت'); M.pause = .8; M.script = {}; }
+  else if (e.t === 'sub') banner('🔁 ' + (e.name || ''));
+  else if (e.t === 'injury') { banner('🚑 إصابة'); M.pause = 1; M.script = {}; }
+  if (wasPen && SHOTS.includes(e.t)) M.script.pen = false;
+}
+
+/* ---------- الرسم ---------- */
+function draw(ts) {
+  const c = $('#match canvas').getContext('2d'), d = M.data;
+  c.fillStyle = '#030716'; c.fillRect(0, 0, W, H);
+  for (let i = 0; i < 12; i++) { c.fillStyle = i % 2 ? '#0b5f35' : '#0e6d3e'; c.fillRect(8, 40 + i * (H - 48) / 12, W - 16, (H - 48) / 12 + 1); }
+  c.strokeStyle = '#ffffffb0'; c.lineWidth = 2;
+  c.strokeRect(F.x, F.y, F.w, F.h);
+  c.beginPath(); c.moveTo(F.x, F.y + F.h / 2); c.lineTo(F.x + F.w, F.y + F.h / 2); c.stroke();
+  const mid = F.y + F.h / 2;
+  c.beginPath(); c.arc(W / 2, mid, 66, 0, 7); c.stroke();
+  for (const [y, dir] of [[F.y, 1], [F.y + F.h, -1]]) {
+    c.strokeRect(W / 2 - 150, Math.min(y, y + dir * 125), 300, 125);
+    c.strokeRect(W / 2 - 66, Math.min(y, y + dir * 48), 132, 48);
+    c.beginPath(); c.arc(W / 2, y + dir * 88, 3, 0, 7); c.stroke();
+    c.fillStyle = '#ffffff2a'; c.fillRect(W / 2 - 52, Math.min(y, y - dir * 22), 104, 22); c.strokeRect(W / 2 - 52, Math.min(y, y - dir * 22), 104, 22);
+  }
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  for (const p of M.P.values()) {
+    const sp = Math.hypot(p.vx, p.vy), bob = Math.sin(ts / 70 + p.seed) * Math.min(1.6, sp / 60);
+    c.fillStyle = '#0006'; c.beginPath(); c.ellipse(p.x + 2, p.y + 12, 13, 6, 0, 0, 7); c.fill();
+    c.beginPath();
+    if (p.gk && p.dive > 0) c.ellipse(p.x, p.y, 22, 11, 0, 0, 7); else c.arc(p.x, p.y + bob, 14, 0, 7);
+    c.fillStyle = p.gk ? (p.s === 'h' ? '#10b981' : '#ec4899') : p.s === 'h' ? '#1450d8' : '#f5c542'; c.fill();
+    c.lineWidth = p === M.owner ? 3 : 1.5; c.strokeStyle = p === M.owner ? '#22f5d4' : '#fff'; c.stroke();
+    c.fillStyle = p.s === 'a' && !p.gk ? '#111' : '#fff'; c.font = 'bold 14px Cairo, sans-serif'; c.fillText(p.num, p.x, p.y + bob + 1);
+  }
+  const b = M.ball;
+  c.fillStyle = '#0007'; c.beginPath(); c.ellipse(b.x + b.z * .3, b.y + 5, 6, 3, 0, 0, 7); c.fill();
+  c.beginPath(); c.arc(b.x, b.y - b.z, 6.5 + b.z / 16, 0, 7); c.fillStyle = '#fff'; c.fill(); c.lineWidth = 1.5; c.strokeStyle = '#000'; c.stroke();
+  c.beginPath(); c.arc(b.x + Math.cos(b.x / 9) * 2, b.y - b.z + Math.sin(b.y / 9) * 2, 2, 0, 7); c.fillStyle = '#000'; c.fill();
+  // لوحة النتيجة
+  const [hs, as] = score(), min = Math.min(Math.floor(M.T / MPS), d.sim_min || 0);
+  c.fillStyle = '#050b24'; c.fillRect(0, 0, W, 38);
+  c.font = 'bold 18px Cairo, sans-serif'; c.fillStyle = '#6ea8ff'; c.fillText(d.hn, 110, 20, 180); c.fillStyle = '#f5c542'; c.fillText(d.an, W - 110, 20, 180);
+  c.fillStyle = '#fff'; c.font = '900 22px Cairo, sans-serif'; c.direction = 'ltr'; c.fillText(`${hs} - ${as}`, W / 2 - 24, 20);
+  c.fillStyle = '#22f5d4'; c.font = 'bold 15px Cairo, sans-serif'; c.fillText(min + "'", W / 2 + 42, 20);
+  M.fx = M.fx.filter(f => ts - f.start < f.t * 1000);
+  const f = M.fx.at(-1);
+  if (f) { c.font = '900 42px Cairo, sans-serif'; c.lineWidth = 6; c.strokeStyle = '#000b'; c.strokeText(f.text, W / 2, H / 2 - 110, W - 40); c.fillStyle = f.color; c.fillText(f.text, W / 2, H / 2 - 110, W - 40); }
 }
 
 /* تحديث دوري */
